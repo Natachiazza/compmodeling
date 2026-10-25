@@ -1,23 +1,28 @@
 #include <bits/stdc++.h>
 using namespace std;
 
-// ---------------------------- МОДЕЛИ ----------------------------
 pair<double,double> henon(double x, double y, double a, double b) {
     return {1 - a * x * x + y, b * x};
 }
+
 pair<double,double> ikeda(double x, double y, double a, double b) {
     double t = 0.4 - 6.0 / (1 + x * x + y * y);
     double x1 = 2 + a * (x * cos(t) - y * sin(t));
     double y1 = b * (x * sin(t) + y * cos(t));
     return {x1, y1};
 }
+
+
 pair<double,double> julia(double x, double y, double a, double b) {
-    complex<double> z(x, y), c(a, b);
-    z = z * z + c;
-    return {z.real(), z.imag()};
+    return {x*x-y*y-a, 2*x*y+b};
 }
 
-// ---------------------------- ГРАФ ----------------------------
+
+
+pair<double, double> custom(double x, double y, double a, double b) {
+    return {parse(system_x), parse(system_y)};
+}
+
 struct GraphBuilder {
     int nx, ny, samples;
     double xmin, xmax, ymin, ymax;
@@ -51,6 +56,7 @@ struct GraphBuilder {
         if(system == "henon") return henon(x,y,a,b);
         if(system == "ikeda") return ikeda(x,y,a,b);
         if(system == "julia") return julia(x,y,a,b);
+        if (system == "custom") return custom(x, y, a, b);
         return {x,y};
     }
 
@@ -77,7 +83,6 @@ struct GraphBuilder {
     }
 };
 
-// --------------------- ТАРЬЯН ---------------------
 void tarjan_dfs(int v, int &index,
                 unordered_map<int,int> &indices,
                 unordered_map<int,int> &lowlink,
@@ -134,45 +139,208 @@ unordered_set<int> find_returnable(unordered_map<int,unordered_set<int>> &G)
     return ret;
 }
 
-// --------------------------- MAIN --------------------------
+vector<vector<double>> build_transition_matrix(const unordered_set<int>& active_cells, 
+                                             const unordered_map<int, unordered_set<int>>& G,
+                                             const unordered_map<int, int>& cell_to_index) {
+    int n = active_cells.size();
+    vector<vector<double>> Pi(n, vector<double>(n, 0.0));
+    
+    for (int v : active_cells) {
+        int i = cell_to_index.at(v);
+        for (int w : G.at(v)) {
+            if (cell_to_index.count(w)) {
+                int j = cell_to_index.at(w);
+                Pi[i][j] = 1.0;
+            }
+        }
+    }
+    return Pi;
+}
+
+pair<double, vector<double>> compute_leading_eigenvector(const vector<vector<double>>& Pi, int max_iter = 10000, double tol = 1e-10) {
+    int n = Pi.size();
+    vector<double> r(n, 1.0 / sqrt(n));
+    
+    for (int iter = 0; iter < max_iter; iter++) {
+        vector<double> r_new(n, 0.0);
+        
+        for (int i = 0; i < n; i++) {
+            for (int j = 0; j < n; j++) {
+                r_new[j] += r[i] * Pi[i][j];
+            }
+        }
+        
+        double norm = 0.0;
+        for (double val : r_new) norm += val * val;
+        norm = sqrt(norm);
+        for (int i = 0; i < n; i++) r_new[i] /= norm;
+        
+        
+        double diff = 0.0;
+        for (int i = 0; i < n; i++) diff += abs(r_new[i] - r[i]);
+        r = r_new;
+        
+        if (diff < tol) break;
+    }
+    
+    
+    vector<double> Pr(n, 0.0);
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            Pr[i] += Pi[i][j] * r[j];
+        }
+    }
+    
+    double lambda = 0.0;
+    for (int i = 0; i < n; i++) lambda += r[i] * Pr[i];
+    
+    return {lambda, r};
+}
+
+vector<double> compute_stationary_distribution(const vector<vector<double>>& P, int max_iter = 10000, double tol = 1e-10) {
+    int n = P.size();
+    vector<double> m(n, 1.0 / n);
+    
+    for (int iter = 0; iter < max_iter; iter++) {
+        vector<double> m_new(n, 0.0);
+        
+        for (int i = 0; i < n; i++) {
+            for (int j = 0; j < n; j++) {
+                m_new[j] += m[i] * P[i][j];
+            }
+        }
+        
+        double sum = 0.0;
+        for (double val : m_new) sum += val;
+        for (int i = 0; i < n; i++) m_new[i] /= sum;
+        
+        double diff = 0.0;
+        for (int i = 0; i < n; i++) diff += abs(m_new[i] - m[i]);
+        m = m_new;
+        
+        if (diff < tol) break;
+    }
+    
+    return m;
+}
+
+vector<vector<double>> compute_max_entropy_flow(const vector<vector<double>>& Pi, 
+                                               double lambda, 
+                                               const vector<double>& e,
+                                               const vector<double>& m) {
+    int n = Pi.size();
+    vector<vector<double>> flow(n, vector<double>(n, 0.0));
+    
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            if (Pi[i][j] > 0 && e[i] > 0) {
+                flow[i][j] = (Pi[j][i] * e[j] * m[i]) / (lambda * e[i]);
+            }
+        }
+    }
+    
+    return flow;
+}
+
+
+
 int main(int argc, char* argv[]) {
-    if(argc < 12){
+    if(argc < 13){
         cerr << "Usage: ./main system a b xmin xmax ymin ymax nx ny samples iterations\n";
         return 1;
     }
 
-    string system = argv[1];
-    double a = stod(argv[2]);
-    double b = stod(argv[3]);
-    double xmin = stod(argv[4]);
-    double xmax = stod(argv[5]);
-    double ymin = stod(argv[6]);
-    double ymax = stod(argv[7]);
-    int nx = stoi(argv[8]);
-    int ny = stoi(argv[9]);
-    int samples = stoi(argv[10]);
-    int iterations = stoi(argv[11]);
+    string system_x = argv[1]
+    string system_y = argv[2]
+    double a = stod(argv[3]);
+    double b = stod(argv[4]);
+    double xmin = stod(argv[5]);
+    double xmax = stod(argv[6]);
+    double ymin = stod(argv[7]);
+    double ymax = stod(argv[8]);
+    int nx = stoi(argv[9]);
+    int ny = stoi(argv[10]);
+    int samples = stoi(argv[11]);
+    int iterations = stoi(argv[12]);
+    
+    auto systemxy = toexpr(system_x, system_y);
 
     unordered_set<int> active;
-    int nx0 = nx, ny0 = ny;
+    unordered_map<int, unordered_set<int>> final_graph;
+    int final_nx = nx, final_ny = ny;
+
     for (int iter = 0; iter < iterations; iter++) {
-        GraphBuilder gb(system,a,b,xmin,xmax,ymin,ymax,nx,ny,samples);
+        GraphBuilder gb(system, a, b, xmin, xmax, ymin, ymax, nx, ny, samples);
         gb.build();
         active = find_returnable(gb.G);
-        nx0 = nx;
-        ny0 = ny;
+        final_graph = gb.G;
+        final_nx = nx;
+        final_ny = ny;
         nx *= 2;
         ny *= 2;
     }
 
+    unordered_map<int, int> cell_to_index;
+    vector<int> index_to_cell;
+    int idx = 0;
+    for (int cell : active) {
+        cell_to_index[cell] = idx;
+        index_to_cell.push_back(cell);
+        idx++;
+    }
+
+    int n = active.size();
+    
+    auto Pi = build_transition_matrix(active, final_graph, cell_to_index);
+    
+    auto [lambda, e] = compute_leading_eigenvector(Pi);
+    
+    vector<vector<double>> P(n, vector<double>(n, 0.0));
+    for (int i = 0; i < n; i++) {
+        for (int j = 0; j < n; j++) {
+            if (e[i] > 0) {
+                P[i][j] = (Pi[j][i] * e[j]) / (lambda * e[i]);
+            }
+        }
+    }
+    
+    auto m = compute_stationary_distribution(P);
+    
+    auto flow = compute_max_entropy_flow(Pi, lambda, e, m);
+
+    double entropy = log(lambda);
+
     cout << "{";
-    cout << "\"nx\":" << nx0 << ",\"ny\":" << ny0 << ",\"cells\":[";
-    bool first=true;
-    for (int v : active) {
-        if(!first) cout << ",";
-        first=false;
-        cout << v;
+    cout << "\"nx\":" << final_nx << ",\"ny\":" << final_ny;
+    cout << ",\"entropy\":" << entropy;
+    cout << ",\"cells\":[";
+    bool first = true;
+    for (int cell : index_to_cell) {
+        if (!first) cout << ",";
+        first = false;
+        cout << cell;
+    }
+    cout << "],\"measure\":[";
+    first = true;
+    for (double measure : m) {
+        if (!first) cout << ",";
+        first = false;
+        cout << measure;
+    }
+    cout << "],\"coordinates\":[";
+    first = true;
+    double dx = (xmax - xmin) / final_nx;
+    double dy = (ymax - ymin) / final_ny;
+    for (int cell : index_to_cell) {
+        if (!first) cout << ",";
+        first = false;
+        int i = cell / final_ny;
+        int j = cell % final_ny;
+        double x = xmin + (i + 0.5) * dx;
+        double y = ymin + (j + 0.5) * dy;
+        cout << "[" << x << "," << y << "]";
     }
     cout << "]}";
+    
     return 0;
 }
